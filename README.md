@@ -489,6 +489,26 @@ This project was developed as a Final Year Project (FYP) for the degree of **Bac
 
 ---
 
+## 📄 Publication
+
+This work was published at **IEEE ICSPC 2026**:
+
+E. Halboup, A. H. M. Aman, A. Algumaei, M. Halboup, "DrowSim: A Privacy-Preserving Client-Server Framework for Real-Time Driver Drowsiness Detection Using Hybrid Rule-Based and BiLSTM-Attention Learning," *2026 IEEE 14th Conference on Systems, Process & Control (ICSPC)*, pp. 108–113. DOI: [10.1109/icspc71691.2026.11790684](https://doi.org/10.1109/icspc71691.2026.11790684)
+
+```bibtex
+@inproceedings{halboup2026drowsim,
+  author    = {Halboup, E. and Aman, A. H. M. and Algumaei, A. and Halboup, M.},
+  title     = {{DrowSim}: A Privacy-Preserving Client-Server Framework for Real-Time Driver Drowsiness Detection Using Hybrid Rule-Based and {BiLSTM}-Attention Learning},
+  booktitle = {2026 IEEE 14th Conference on Systems, Process \& Control (ICSPC)},
+  year      = {2026},
+  pages     = {108--113},
+  publisher = {IEEE},
+  doi       = {10.1109/icspc71691.2026.11790684}
+}
+```
+
+---
+
 ## 🙏 Acknowledgements
 
 - [MediaPipe](https://mediapipe.dev) — facial landmark detection
