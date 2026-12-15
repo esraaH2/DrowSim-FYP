@@ -2,9 +2,10 @@
 
 > **Real-time driver drowsiness detection** using a privacy-preserving edge-cloud architecture — Raspberry Pi 4 client + BiLSTM-Attention inference server on AWS EC2.
 
-[![Python](https://img.shields.io/badge/Python-3.9+-3776AB?style=flat-square&logo=python&logoColor=white)](https://python.org)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.100+-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
-[![PyTorch](https://img.shields.io/badge/PyTorch-2.0+-EE4C2C?style=flat-square&logo=pytorch&logoColor=white)](https://pytorch.org)
+[![CI](https://github.com/esraaH2/DrowSim-FYP/actions/workflows/ci.yml/badge.svg)](https://github.com/esraaH2/DrowSim-FYP/actions/workflows/ci.yml)
+[![Python](https://img.shields.io/badge/Python-3.10+-3776AB?style=flat-square&logo=python&logoColor=white)](https://python.org)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.110+-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
+[![PyTorch](https://img.shields.io/badge/PyTorch-2.1+-EE4C2C?style=flat-square&logo=pytorch&logoColor=white)](https://pytorch.org)
 [![MediaPipe](https://img.shields.io/badge/MediaPipe-0.10+-0097A7?style=flat-square&logo=google&logoColor=white)](https://mediapipe.dev)
 [![AWS](https://img.shields.io/badge/AWS-EC2-FF9900?style=flat-square&logo=amazonaws&logoColor=white)](https://aws.amazon.com)
 
@@ -17,13 +18,15 @@
 - [System Architecture](#-system-architecture)
 - [Model Architecture](#-model-architecture)
 - [Performance Results](#-performance-results)
+- [Limitations](#-limitations)
 - [Project Structure](#-project-structure)
 - [Setup & Installation](#-setup--installation)
+- [Testing](#-testing)
 - [API Reference](#-api-reference)
 - [Cloud Deployment](#-cloud-deployment)
 - [How It Works](#-how-it-works)
 - [Dataset](#-dataset)
-- [Acknowledgements](#-acknowledgements)
+- [Publication](#-publication)
 
 ---
 
@@ -31,27 +34,32 @@
 
 DrowSim is a final-year project (FYP) system that detects driver drowsiness in real time using a **hybrid detection pipeline** combining deterministic rule-based logic with a deep learning **BiLSTM + Attention** classifier.
 
-The system runs the computer vision pipeline on a **Raspberry Pi 4** (edge device), transmits only 4 numerical features per frame to a **FastAPI server on AWS EC2**, and returns a drowsiness state in under **500 ms** end-to-end — without ever sending video or images to the cloud.
+The **Raspberry Pi 4** client runs the computer-vision pipeline locally and sends only **11 numbers per frame** (five 2-D landmark points and one eye-openness value) to a **FastAPI server on AWS EC2**, which returns the driver state in under **500 ms** end-to-end. No video or images ever leave the car.
 
 **Detected states:**
 | State | Detection Method | Alert |
 |---|---|---|
 | 🟢 Alert | BiLSTM model | — |
-| 🔴 Microsleep | Rule-based (EAR threshold) | 1500 Hz alarm |
+| 🔴 Microsleep | Rule-based (TrueEAR threshold) | 1500 Hz alarm |
 | 🟡 Yawning | BiLSTM model | 900 Hz warning |
+
+![System overview](docs/system-overview.jpeg)
 
 ---
 
 ## ✨ Key Features
 
-- **Privacy-preserving** — only 4 geometric features transmitted per frame, zero raw images or video sent to the cloud
+- **Privacy-preserving** — only 5 landmark coordinates + 1 TrueEAR value per frame (~200 bytes); no images or video are transmitted or stored
 - **Hybrid detection** — deterministic rule-based microsleep detector (safety-critical, interpretable) + learned BiLSTM classifier for alert/yawning
-- **Per-user calibration** — EAR baseline computed per session from the first 2 seconds to account for inter-driver variability
-- **TrueEAR** — pose-invariant eye aspect ratio computed from 6 landmarks, robust to head rotation
-- **Temporal smoothing** — 9-frame majority-vote buffer eliminates single-frame prediction oscillation
-- **Hysteresis counter** — `+1 if closed, −2 if open` logic prevents blink-triggered false alarms
-- **Production deployment** — HTTPS via Let's Encrypt, Nginx reverse proxy, Elastic IP, custom domain `drowsim.fyp.systems`
-- **Graceful degradation** — client continues operating safely when server is unreachable
+- **Per-driver sessions** — every client has its own calibration, counters and sequence buffer, so simultaneous drivers never interfere; idle sessions expire automatically
+- **Per-driver calibration** — TrueEAR baseline = median of the first ~2 s, to account for natural differences in eye openness
+- **TrueEAR** — eye aspect ratio from 8 eyelid landmarks (4 per eye), averaged over both eyes
+- **Temporal smoothing** — 9-frame majority vote removes single-frame flicker
+- **Hysteresis counter** — `+1 if closed, −2 if open` so normal blinks never trigger an alarm
+- **Hardened API** — optional API-key auth, per-client rate limiting, strict input validation (shape, range, finite values)
+- **Production deployment** — HTTPS via Let's Encrypt, Nginx reverse proxy, systemd, custom domain `drowsim.fyp.systems`; Docker image available
+- **Tested** — unit and API tests run on every push through GitHub Actions
+- **Graceful degradation** — client keeps running and reports status when the server is unreachable
 
 ---
 
@@ -61,14 +69,11 @@ The system runs the computer vision pipeline on a **Raspberry Pi 4** (edge devic
 ┌─────────────────────────────────────────────────────────────────┐
 │                      Raspberry Pi 4 (Client)                    │
 │                                                                 │
-│  Camera → OpenCV (160×120) → MediaPipe Face Mesh               │
+│  Camera → OpenCV (160×120) → MediaPipe Face Mesh                │
 │       ↓                                                         │
-│  5 Landmarks [33, 263, 1, 78, 308]                              │
+│  5 points [33, 263, 1, 78, 308]  +  TrueEAR (8 eyelid points)   │
 │       ↓                                                         │
-│  TrueEAR + Feature Extraction → [EAR, MAR, nose_angle,         │
-│                                   eye_angle]  (4 values)        │
-│       ↓                                                         │
-│  HTTPS POST → https://drowsim.fyp.systems/infer                 │
+│  HTTPS POST /infer  {session_id, landmarks_5, true_ear, fps}    │
 │       ↓                                                         │
 │  State + Confidence ← JSON Response                             │
 │       ↓                                                         │
@@ -77,22 +82,20 @@ The system runs the computer vision pipeline on a **Raspberry Pi 4** (edge devic
                               │  TLS/HTTPS
                               ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│                    AWS EC2 (Cloud Server)                        │
+│                    AWS EC2 (Cloud Server)                       │
 │                                                                 │
 │  Nginx (reverse proxy + SSL termination)                        │
 │       ↓                                                         │
-│  FastAPI /infer endpoint                                        │
+│  FastAPI /infer — API key · rate limit · validation             │
 │       ↓                                                         │
-│  Phase 1: EAR Calibration (first ~2 s)                          │
-│  Phase 2: Rule-based Microsleep (EAR < 0.75 × baseline)        │
-│  Phase 3: BiLSTM-Attention Inference (alert / yawning)          │
+│  Session store (per session_id)                                 │
+│  Phase 1: TrueEAR calibration (first ~2 s)                      │
+│  Phase 2: Rule-based microsleep (TrueEAR < 0.75 × baseline)     │
+│  Phase 3: 4 features → BiLSTM-Attention (alert / yawning)       │
 │       ↓                                                         │
 │  {"state": "alert|microsleep|yawning", "confidence": [...]}     │
 └─────────────────────────────────────────────────────────────────┘
 ```
-
-**Data transmitted per frame:** `~200 bytes` (JSON with 5 landmark coordinates + EAR value)
-**No video, no images, no biometric data stored.**
 
 ---
 
@@ -104,7 +107,7 @@ Input: (batch, 32 frames, 4 features)
     BiLSTM (hidden=64, layers=2, bidirectional)
       → output: (batch, 32, 128)
            ↓
-    Attention Layer  [Linear(128→1) + Softmax]
+    Attention Layer  [Linear(128→1) + Softmax over time]
       → weighted context vector: (batch, 128)
            ↓
     Dropout (p=0.3)
@@ -118,7 +121,7 @@ Input: (batch, 32 frames, 4 features)
 
 | Parameter | Value |
 |---|---|
-| Input features | 4 (EAR, MAR, nose\_angle, eye\_angle) |
+| Input features | 4 — eye–nose ratio (`EAR` in the paper), MAR, nose\_angle, eye\_angle |
 | Sequence length | 32 frames |
 | Hidden size | 64 |
 | LSTM layers | 2 |
@@ -127,10 +130,10 @@ Input: (batch, 32 frames, 4 features)
 | Dropout | 0.3 |
 | Output classes | 3 (alert, microsleep, yawning) |
 | Loss function | Focal Loss (γ=2) |
-| Optimizer | Adam |
-| Parameters | ~100K |
+| Optimizer | Adam (lr = 1e-3) |
+| Parameters | 135,684 |
 
-**Design rationale:** The minimal 4-feature input was intentional — it reduces data transmission by ~95% compared to sending full landmark vectors while maintaining competitive accuracy. Microsleep is intentionally excluded from the model's decision scope; it is always handled by the deterministic rule.
+The four features are computed on the server from the five landmark points, with exactly the same formulas used in training (`server/features.py`, checked by unit tests). The model is trained on three classes, but at inference **only the rule may declare microsleep**: a model prediction of microsleep is mapped to alert.
 
 ---
 
@@ -138,7 +141,7 @@ Input: (batch, 32 frames, 4 features)
 
 ### Model Validation (Person-Disjoint Test Set)
 
-Evaluated on **1,094 sequences** from **7 unseen drivers** (not seen during training):
+Evaluated on **1,094 sequences** from **7 drivers** never seen in training (split by `person_id`: 30 train / 7 val / 7 test):
 
 | Class | Precision | Recall | F1-Score | Support |
 |---|---|---|---|---|
@@ -150,7 +153,9 @@ Evaluated on **1,094 sequences** from **7 unseen drivers** (not seen during trai
 
 **Overall accuracy: 94.52%** ✅ (requirement: ≥ 85%)
 
-> The lower Microsleep F1 (0.847) is by design — microsleep is the safety-critical class handled by the deterministic rule-based detector independently of the model.
+<img src="docs/confusion-matrix.png" width="420" alt="Confusion matrix on the test set">
+
+> **Why precision equals recall for every class:** the confusion matrix happens to be symmetric — 25 alert↔microsleep errors in each direction, 5 alert↔yawning in each direction, and none between microsleep and yawning. Each class is therefore predicted exactly as many times as it occurs, which makes precision = recall = F1. This is what the data produced, not a calculation shortcut; see `model/training.ipynb`, cells 18–19.
 
 ### Robustness Testing (Gaussian Noise, σ = 0.02)
 
@@ -186,27 +191,42 @@ Accuracy drift < 0.1% — model is stable under sensor perturbation and does not
 
 ---
 
+## ⚠️ Limitations
+
+- **Small test population.** The test set has 7 drivers. Test accuracy (94.5%) is higher than the best validation accuracy (89.7%, a different 7 drivers), so expect several points of variance across splits; a cross-validated estimate over driver groups would be more reliable.
+- **Landmark definitions at train vs. inference time.** The model was trained on FL3D's 5-point landmarks. At inference the client uses MediaPipe points `[33, 263, 1, 78, 308]` (outer eye corners, nose tip, inner lip corners). If these are not the same anatomical points as FL3D's, the feature distribution shifts. A recorded on-device evaluation would confirm the real-world accuracy.
+- **Rule thresholds were set by hand** (0.75 × baseline, 0.8 s). They are not yet tuned on labelled microsleep events.
+- **In-memory state.** Sessions and rate-limit counters live in one process. Running several workers would need a shared store such as Redis.
+
+---
+
 ## 📁 Project Structure
 
 ```
 DrowSim-FYP/
 │
-├── server/                         # FastAPI inference server (AWS EC2)
-│   ├── server4.py                  # Main server — BiLSTM + /infer endpoint
-│   └── requirements_server.txt
+├── server/                    # FastAPI inference server
+│   ├── app.py                 # API: /infer, /session/reset, /health
+│   ├── features.py            # 4 geometric features (identical to training)
+│   ├── model.py               # BiLSTM-Attention definition + loader
+│   ├── session.py             # Per-driver calibration, counters, buffers
+│   ├── security.py            # API-key check + rate limiter
+│   └── requirements.txt
 │
-├── Client-side/                    # Raspberry Pi 4 client
-│   ├── C4F.py                      # Main client — capture, extract, transmit, alert
-│   └── requirements_client.txt
+├── client/                    # Raspberry Pi 4 client
+│   ├── client.py              # Capture → landmarks → TrueEAR → send → alert
+│   └── requirements.txt
 │
-├── module/
-│   ├── BiLSTM4.pth                 # Trained model weights (loaded by the server)
-│   └── BiLSTM4FetCluResult.ipynb   # Training & evaluation notebook (Kaggle)
+├── model/
+│   ├── bilstm_attention.pth   # Trained weights (loaded by the server)
+│   └── training.ipynb         # Training & evaluation notebook (Kaggle)
 │
-├── docs/                           # Project images
-│
-├── .gitignore
-└── README.md
+├── tests/                     # pytest: features, sessions, API, security
+├── docs/                      # Figures
+├── .github/workflows/ci.yml   # Lint + tests + Docker build on every push
+├── Dockerfile
+├── pyproject.toml             # pytest + ruff configuration
+└── requirements-dev.txt
 ```
 
 ---
@@ -215,184 +235,144 @@ DrowSim-FYP/
 
 ### Prerequisites
 
-- Python 3.9+
-- Raspberry Pi 4 (4GB RAM recommended) with camera module — for client
-- Ubuntu 22.04 server (AWS EC2 t2.micro or better) — for server
+- Python 3.10+
+- Raspberry Pi 4 (4 GB RAM recommended) with a camera module — for the client
+- Any Linux server (e.g. AWS EC2, Ubuntu 22.04) — for the server
 
----
-
-### 🖥️ Server Setup (AWS EC2 / Any Linux Server)
+### 🖥️ Server
 
 ```bash
-# 1. Clone the repository
 git clone https://github.com/esraaH2/DrowSim-FYP.git
-cd DrowSim-FYP/server
+cd DrowSim-FYP
 
-# 2. Install dependencies
-pip install -r requirements_server.txt
+# CPU-only PyTorch is enough and much smaller
+pip install --index-url https://download.pytorch.org/whl/cpu torch
+pip install -r server/requirements.txt
 
-# 3. Model weights are loaded automatically from ../module/BiLSTM4.pth
-#    (to use another file: export DROWSIM_MODEL=/path/to/model.pth)
-
-# 4. Run the server
-uvicorn server4:app --host 0.0.0.0 --port 8000
-
-# 5. (Optional) Run with Nginx + HTTPS — see Cloud Deployment section
+cd server
+export DROWSIM_API_KEY="$(openssl rand -hex 32)"   # strongly recommended
+uvicorn app:app --host 127.0.0.1 --port 8000
 ```
 
-**Server dependencies:**
-```
-fastapi
-uvicorn[standard]
-torch
-numpy
-pydantic
-```
-
----
-
-### 🍓 Client Setup (Raspberry Pi 4)
+**Or with Docker:**
 
 ```bash
-# 1. Clone the repository
+docker build -t drowsim-server .
+docker run -p 8000:8000 -e DROWSIM_API_KEY=your-key drowsim-server
+```
+
+| Environment variable | Default | Purpose |
+|---|---|---|
+| `DROWSIM_API_KEY` | *(unset)* | If set, `/infer` and `/session/reset` require header `X-API-Key` |
+| `DROWSIM_RATE_LIMIT` | `40` | Requests per second per client IP |
+| `DROWSIM_TRUST_PROXY` | `0` | Set to `1` behind Nginx so limits apply to `X-Real-IP` |
+| `DROWSIM_SESSION_TTL` | `600` | Seconds before an idle session is dropped |
+| `DROWSIM_MODEL` | `model/bilstm_attention.pth` | Path to the weights |
+
+### 🍓 Client (Raspberry Pi 4)
+
+```bash
 git clone https://github.com/esraaH2/DrowSim-FYP.git
-cd DrowSim-FYP/Client-side
+cd DrowSim-FYP/client
+pip install -r requirements.txt
 
-# 2. Install dependencies
-pip install -r requirements_client.txt
-
-# 3. Configure SERVER_URL in C4F.py
-# SERVER_URL = "https://drowsim.fyp.systems/infer"   # production
-# SERVER_URL = "http://<your-ip>:8000/infer"          # local testing
-
-# 4. Run the client
-python C4F.py
+export DROWSIM_SERVER_URL=https://drowsim.fyp.systems/infer   # or http://<your-ip>:8000/infer
+export DROWSIM_API_KEY=your-key
+python client.py
 ```
 
-**Client dependencies:**
-```
-opencv-python
-mediapipe
-requests
-pygame
-numpy
-```
+Each run creates a new random `session_id`, so every drive starts with a fresh calibration.
+
+### 🧪 Training (optional — reproduce the model)
+
+1. Create a Kaggle notebook and import `model/training.ipynb`.
+2. Attach the [FL3D dataset](https://www.kaggle.com/datasets/matjazmuc/frame-level-driver-drowsiness-detection-fl3d).
+3. Select **Run All** (a GPU is optional; the model is small).
+4. Copy the saved weights to `model/bilstm_attention.pth`.
 
 ---
 
-### 🧪 Training (Optional — reproduce the model)
+## ✅ Testing
 
-The full training and evaluation pipeline is in `module/BiLSTM4FetCluResult.ipynb`.
+```bash
+pip install --index-url https://download.pytorch.org/whl/cpu torch
+pip install -r requirements-dev.txt
+ruff check .
+pytest -v
+```
 
-1. Create a Kaggle notebook and import `module/BiLSTM4FetCluResult.ipynb`.
-2. Attach the [FL3D dataset](https://www.kaggle.com/datasets/matjazmuc/frame-level-driver-drowsiness-detection-fl3d) (see Dataset section).
-3. Enable a GPU accelerator and select **Run All**.
-4. Copy the resulting `BiLSTM4.pth` into `module/` to use it with the server.
-
-To run locally instead, install `torch numpy pandas scikit-learn matplotlib seaborn tqdm` and change the dataset path in the notebook to your local copy.
+The suite covers the feature formulas against hand-computed values, calibration and session expiry, the full calibrating → buffering → model lifecycle, the microsleep rule and blink hysteresis, isolation between concurrent sessions, input validation (wrong shapes, out-of-range and non-finite values), API-key enforcement and rate limiting. GitHub Actions runs it on Python 3.10 and 3.12 and builds the Docker image on every push.
 
 ---
 
 ## 📡 API Reference
 
-### Base URL
-```
-https://drowsim.fyp.systems
-```
-
----
+Base URL: `https://drowsim.fyp.systems`
 
 ### `POST /infer`
 
-Main inference endpoint. Accepts per-frame data and returns drowsiness state.
+Headers: `Content-Type: application/json`, `X-API-Key: <key>` (when the server has a key)
 
-**Request body:**
 ```json
 {
-  "landmarks_5": [
-    [x1, y1, z1],
-    [x2, y2, z2],
-    [x3, y3, z3],
-    [x4, y4, z4],
-    [x5, y5, z5]
-  ],
+  "session_id": "3f9c2a7e5b1d4c8e9a0b6f2d1e7c4a55",
+  "landmarks_5": [[61.2, 48.0], [98.7, 47.5], [80.1, 66.3], [68.4, 84.9], [92.0, 84.2]],
   "true_ear": 0.312,
   "fps": 10.0
 }
 ```
 
-| Field | Type | Description |
+| Field | Type | Rules |
 |---|---|---|
-| `landmarks_5` | list[list[float]] | 5 facial landmarks: [left\_eye, right\_eye, nose, mouth\_L, mouth\_R] — MediaPipe indices [33, 263, 1, 78, 308] |
-| `true_ear` | float | Pre-computed TrueEAR value from the client |
-| `fps` | float (optional) | Client FPS — used to scale calibration and microsleep thresholds. Default: 30.0 |
+| `session_id` | string | 8–64 characters, `A-Z a-z 0-9 _ -`; one per driver / drive |
+| `landmarks_5` | 5 × [x, y] | Pixel coordinates of [left\_eye, right\_eye, nose, mouth\_L, mouth\_R] (MediaPipe [33, 263, 1, 78, 308]); must be finite |
+| `true_ear` | float | 0 < value ≤ 5 |
+| `fps` | float, optional | 1–120, default 30; scales calibration and microsleep windows |
 
-**Response:**
+**Response**
+
 ```json
 {
   "state": "alert",
-  "confidence": [0.9512, 0.0231, 0.0257],
   "source": "MODEL",
-  "debug": {
-    "true_ear": 0.312,
-    "ear_th": 0.2415,
-    "model_raw": "alert"
-  }
+  "confidence": [0.9512, 0.0231, 0.0257],
+  "debug": {"true_ear": 0.312, "model_raw": "alert"}
 }
 ```
 
-| Field | Values | Description |
-|---|---|---|
-| `state` | `"calibrating"` / `"buffering"` / `"alert"` / `"microsleep"` / `"yawning"` | Current driver state |
-| `confidence` | `[float, float, float]` | Softmax probabilities for [alert, microsleep, yawning] |
-| `source` | `"CALIB"` / `"BUFFER"` / `"RULE"` / `"MODEL"` | Which component produced this decision |
+| Field | Values |
+|---|---|
+| `state` | `calibrating` · `buffering` · `alert` · `microsleep` · `yawning` |
+| `source` | `CALIB` · `BUFFER` · `RULE` · `MODEL` |
+| `confidence` | Softmax probabilities for [alert, microsleep, yawning] |
 
-**State lifecycle:**
+**Errors:** `401` missing/wrong API key · `422` invalid body · `429` rate limit exceeded
 
-```
-Request 1–N  →  "calibrating"  (EAR baseline being computed)
-Request N–M  →  "buffering"    (filling 32-frame sequence window)
-Request M+   →  "alert" / "microsleep" / "yawning"
-```
+**Lifecycle per session:** `calibrating` (~2 s) → `buffering` (32 frames) → `alert` / `microsleep` / `yawning`
 
----
+### `POST /session/reset`
+
+Body `{"session_id": "..."}`. Forgets that driver's calibration and buffers (e.g. when the driver changes). Returns `{"reset": true|false}`.
 
 ### `GET /health`
 
-Health check endpoint.
-
-```bash
-curl https://drowsim.fyp.systems/health
-```
-
-```json
-{
-  "status": "ok",
-  "device": "cpu",
-  "model": "BiLSTM4.pth"
-}
-```
+Public, for monitoring: `{"status": "ok", "device": "cpu", "active_sessions": 3}`
 
 ---
 
 ## ☁️ Cloud Deployment
 
-The production server runs on **AWS EC2 (Ubuntu 22.04)** with the following stack:
-
 ```
-Internet → Route 53 (DNS) → Elastic IP
+Internet → DNS → Elastic IP → EC2
                                 ↓
-                          AWS EC2 Instance
+                     Nginx (443, Let's Encrypt)
                                 ↓
-                     Nginx (port 443, SSL termination)
-                       ↑ Let's Encrypt certificate
+                    uvicorn (127.0.0.1:8000)
                                 ↓
-                    uvicorn (localhost:8000)
-                                ↓
-                         FastAPI /infer
+                         FastAPI app
 ```
 
-### Nginx Configuration (`/etc/nginx/sites-available/drowsim`)
+### Nginx (`/etc/nginx/sites-available/drowsim`)
 
 ```nginx
 server {
@@ -401,6 +381,8 @@ server {
 
     ssl_certificate     /etc/letsencrypt/live/drowsim.fyp.systems/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/drowsim.fyp.systems/privkey.pem;
+
+    client_max_body_size 4k;   # an /infer request is ~300 bytes
 
     location / {
         proxy_pass http://127.0.0.1:8000;
@@ -416,17 +398,14 @@ server {
 }
 ```
 
-### SSL Certificate (Let's Encrypt)
-
 ```bash
 sudo apt install certbot python3-certbot-nginx
 sudo certbot --nginx -d drowsim.fyp.systems
 ```
 
-### Run Server as a systemd Service
+### systemd (`/etc/systemd/system/drowsim.service`)
 
-```bash
-# /etc/systemd/system/drowsim.service
+```ini
 [Unit]
 Description=DrowSim FastAPI Server
 After=network.target
@@ -434,7 +413,8 @@ After=network.target
 [Service]
 User=ubuntu
 WorkingDirectory=/home/ubuntu/DrowSim-FYP/server
-ExecStart=/usr/bin/python3 -m uvicorn server4:app --host 127.0.0.1 --port 8000
+EnvironmentFile=/etc/drowsim.env          # DROWSIM_API_KEY=...  DROWSIM_TRUST_PROXY=1
+ExecStart=/usr/bin/python3 -m uvicorn app:app --host 127.0.0.1 --port 8000
 Restart=always
 
 [Install]
@@ -442,50 +422,52 @@ WantedBy=multi-user.target
 ```
 
 ```bash
-sudo systemctl enable drowsim
-sudo systemctl start drowsim
-sudo systemctl status drowsim
+sudo chmod 600 /etc/drowsim.env
+sudo systemctl enable --now drowsim
 ```
+
+Keep uvicorn bound to `127.0.0.1` so it is reachable only through Nginx, and close port 8000 in the EC2 security group.
 
 ---
 
 ## 🔬 How It Works
 
-### Phase 1 — EAR Calibration
-During the first ~2 seconds, the server collects TrueEAR values and computes a **personal baseline** using the median. The detection threshold is set to `EAR_TH = 0.75 × EAR_BASE`. This adapts to each driver's natural eye openness without requiring manual configuration.
+### Phase 1 — Calibration
+For the first ~2 seconds of a session, the server collects TrueEAR values and takes their **median** as the driver's personal baseline. The closed-eye threshold is `0.75 × baseline`.
 
 ### Phase 2 — Rule-Based Microsleep Detection
-Every frame, if `TrueEAR < EAR_TH`, a counter increments by 1; otherwise it decrements by 2 (hysteresis to ignore blinks). If the counter reaches `~0.8 × fps` frames (~24 frames at 30 FPS), the server immediately returns `"microsleep"` with `source="RULE"`. The model is bypassed entirely for this state.
+Every frame, if `TrueEAR < threshold` a counter goes up by 1, otherwise it goes down by 2 (hysteresis, so blinks are ignored). When the counter reaches `0.8 × fps` frames, the server returns `microsleep` with `source="RULE"` and skips the model.
 
 ### Phase 3 — BiLSTM Temporal Classification
-Once 32 frames have accumulated in the sliding window, the sequence is passed through the BiLSTM-Attention model. The attention mechanism weights each frame's contribution based on learned temporal importance. The raw prediction is smoothed using a 9-frame majority-vote buffer. The model cannot override a microsleep verdict from Phase 2.
+The four features of each frame go into a 32-frame sliding window. Once it is full, the BiLSTM-Attention model classifies the window, and a 9-frame majority vote smooths the output. The model cannot override a microsleep verdict from Phase 2.
 
-### TrueEAR Computation
-Instead of the standard 6-point EAR formula, DrowSim uses a simplified 3-point formula from MediaPipe's sparse landmark set that is **invariant to lateral head rotation**, computed as:
+### TrueEAR vs. the model's `EAR` feature
+The project uses two different eye measures:
 
-```
-EAR = dist(left_eye, nose) / (dist(left_eye, right_eye) + ε)
-```
+| | Computed on | Landmarks | Formula | Used by |
+|---|---|---|---|---|
+| **TrueEAR** | Client | 8 eyelid points (MediaPipe 33/133/159/145 and 263/362/386/374) | mean over both eyes of eyelid height / eye width | Calibration + microsleep rule |
+| **`EAR` model feature** | Server | Eye centres + nose | `dist(left_eye, nose) / dist(left_eye, right_eye)` | BiLSTM |
+
+FL3D only provides eye centres, so the model's feature (called `EAR` in the paper and notebook) describes face geometry and head pose rather than eyelid opening. This is why eye closure is handled by the TrueEAR rule.
 
 ---
 
 ## 📂 Dataset
 
-The model was trained on the **FL3D (Facial Landmarks for Drowsiness Detection)** dataset, which contains annotated facial landmark sequences from multiple drivers under night-time driving conditions.
+The model was trained on **FL3D (Frame-Level Driver Drowsiness Detection)**: 53,331 labelled night-time driving frames from 44 drivers, each with 5 facial landmarks.
 
-- **Training:** person-disjoint split — unseen drivers reserved for testing
-- **Class distribution:** Alert (majority), Microsleep, Yawning
-- **Imbalance handling:** Focal Loss (γ=2) during training
+- **Split:** person-disjoint 70 / 15 / 15 by driver
+- **Classes:** alert 38,954 · microsleep 8,880 · yawning 5,497 frames
+- **Imbalance handling:** Focal Loss (γ=2)
 
-> Dataset is not included in this repository. Please refer to the original FL3D dataset source.
+The dataset is not redistributed here; get it from [Kaggle](https://www.kaggle.com/datasets/matjazmuc/frame-level-driver-drowsiness-detection-fl3d).
 
 ---
 
 ## 🎓 Academic Context
 
 This project was developed as a Final Year Project (FYP) for the degree of **Bachelor of Information Technology** at **Universiti Kebangsaan Malaysia (UKM)**, Faculty of Information Science and Technology (FTSM), under the course code **TK/TM/TU/TH4086**.
-
-**Live endpoint:** https://drowsim.fyp.systems/health
 
 ---
 
@@ -512,11 +494,10 @@ E. Halboup, A. H. M. Aman, A. Algumaei, M. Halboup, "DrowSim: A Privacy-Preservi
 ## 🙏 Acknowledgements
 
 - [MediaPipe](https://mediapipe.dev) — facial landmark detection
-- [FL3D Dataset](https://github.com/) — drowsiness detection benchmark
-- [FastAPI](https://fastapi.tiangolo.com) — async API framework
+- [FL3D Dataset](https://www.kaggle.com/datasets/matjazmuc/frame-level-driver-drowsiness-detection-fl3d) — drowsiness detection benchmark
+- [FastAPI](https://fastapi.tiangolo.com) — API framework
 - [PyTorch](https://pytorch.org) — deep learning framework
 - [Let's Encrypt](https://letsencrypt.org) — free SSL certificates
-
 
 ---
 

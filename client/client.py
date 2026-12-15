@@ -3,21 +3,28 @@ DrowSim — Ultra-Lightweight Raspberry Pi Client
 Optimized for Pi 4 low CPU: 160x120, 10 FPS, no frame copy, skip frames.
 
 Run:
-    source ~/drowsim/myenv/bin/activate
-    python client4.py
+    export DROWSIM_SERVER_URL=https://drowsim.fyp.systems/infer   # optional
+    export DROWSIM_API_KEY=...                                    # if the server requires one
+    python client.py
 """
+
+import os
+import time
+import uuid
 
 import cv2
 import mediapipe as mp
 import numpy as np
-import requests
 import pygame
-import time
+import requests
 
 # ──────────────────────────────────────────────
-# Server IP (your laptop)
+# Server connection
 # ──────────────────────────────────────────────
-SERVER_URL = "https://drowsim.fyp.systems/infer"
+SERVER_URL = os.environ.get("DROWSIM_SERVER_URL", "https://drowsim.fyp.systems/infer")
+API_KEY    = os.environ.get("DROWSIM_API_KEY")
+SESSION_ID = uuid.uuid4().hex          # new calibration for every run / driver
+HEADERS    = {"X-API-Key": API_KEY} if API_KEY else {}
 
 # ──────────────────────────────────────────────
 # Settings — tune here if still slow
@@ -102,7 +109,7 @@ cap = cv2.VideoCapture(0)
 if not cap.isOpened():
     cap = cv2.VideoCapture(1)
     if not cap.isOpened():
-        raise IOError("No webcam found.")
+        raise OSError("No webcam found.")
 
 cap.set(cv2.CAP_PROP_FRAME_WIDTH,  FRAME_W)
 cap.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_H)
@@ -112,6 +119,7 @@ cap.set(cv2.CAP_PROP_BUFFERSIZE,   1)   # don't queue stale frames
 FRAME_DELAY = 1.0 / TARGET_FPS
 
 print(f"Server : {SERVER_URL}")
+print(f"Session: {SESSION_ID}")
 print(f"Res    : {FRAME_W}x{FRAME_H} @ {TARGET_FPS} FPS")
 print(f"Window : {'ON' if SHOW_WINDOW else 'OFF'}")
 print("Press Ctrl+C to quit.\n")
@@ -164,10 +172,23 @@ try:
         true_ear = compute_true_ear(lm, w, h)
         last_ear = true_ear
 
-        payload = {"landmarks_5": pts5, "true_ear": true_ear, "fps": float(TARGET_FPS)}
+        payload = {
+            "session_id":  SESSION_ID,
+            "landmarks_5": pts5,
+            "true_ear":    true_ear,
+            "fps":         float(TARGET_FPS),
+        }
 
         try:
-            r      = requests.post(SERVER_URL, json=payload, timeout=1.5).json()
+            resp = requests.post(SERVER_URL, json=payload, headers=HEADERS, timeout=1.5)
+            if resp.status_code in (401, 429):
+                print(f"WARNING: server returned {resp.status_code} — "
+                      f"{'check DROWSIM_API_KEY' if resp.status_code == 401 else 'rate limited'}")
+                last_state = "server error"
+                show(frame, last_state, true_ear)
+                time.sleep(0.5)
+                continue
+            r      = resp.json()
             state  = r.get("state", "N/A")
             conf   = r.get("confidence", [0.0, 0.0, 0.0])
             source = r.get("source", "")
@@ -188,7 +209,7 @@ try:
                 last_alert = False
 
         except requests.exceptions.Timeout:
-            print("WARNING: timeout — check laptop server is running")
+            print("WARNING: timeout — check the server is running")
             last_state = "timeout"
             show(frame, "timeout", true_ear)
             last_alert = False
