@@ -1,0 +1,7 @@
+.git
+client
+docs
+tests
+model/*.ipynb
+**/__pycache__
+.env
